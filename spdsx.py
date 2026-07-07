@@ -118,7 +118,11 @@ class SPDSX:
 
     def set_pad_link(self, kit, kind, index, group):
         """Assign a pad/trigger to a pad-link group in a SPECIFIC kit.
-        The address encodes the kit, so no kit-select or focus is needed."""
+        The device requires the object to be FOCUSED before it accepts the
+        pad-link write, so this sends focus-then-write (as the app does):
+            28 00 00 00 <selval>      (focus)
+            <kit-prefix> <obj> <param> <group>   (write)"""
+        self.select_object(kind, index)
         self.write_param(pad_link_addr(kind, index, kit), [group & 0x7F])
 
     def close(self):
@@ -168,10 +172,12 @@ def pad_link_addr(kind, index, kit):
 
 def bulk_link_all_kits(port, group=11, first=1, last=200,
                        pairs=(("trig", 7), ("pad", 7)), dry_run=True,
-                       gap=0.03):
+                       gap=0.03, settle=0.12):
     """Put the given (kind,index) objects into `group` for every kit first..last.
-    The pad-link address encodes the kit, so this just sends one write per
-    (kit, object) — no kit-select, no focus. dry_run=True prints only."""
+    Mirrors the app's real sequence per kit:
+        select_kit(kit)                       (navigate)
+        for each object: focus (28 00 00 00) then pad-link write
+    dry_run=True prints only."""
     import time
     lines = []
     spd = None if dry_run else SPDSX(port)
@@ -183,12 +189,18 @@ def bulk_link_all_kits(port, group=11, first=1, last=200,
                                    "app is closed and the port is correct")
             lines.append(f"ping ok: {reply.hex(' ')}")
         for kit in range(first, last + 1):
+            sel = dt1(KIT_SELECT_ADDR, encode_kit(kit))
+            lines.append(f"kit {kit:3d} select   : {sel.hex(' ')}")
+            if spd:
+                spd.select_kit(kit); time.sleep(settle)
             for kind, idx in pairs:
-                addr = pad_link_addr(kind, idx, kit)
-                msg = dt1(addr, [group & 0x7F])
-                lines.append(f"kit {kit:3d} {kind}{idx} grp{group}: {msg.hex(' ')}")
+                foc = dt1(OBJECT_SELECT_ADDR, [select_value(kind, idx)])
+                wr  = dt1(pad_link_addr(kind, idx, kit), [group & 0x7F])
+                lines.append(f"        focus {kind}{idx} : {foc.hex(' ')}")
+                lines.append(f"        write {kind}{idx} : {wr.hex(' ')}")
                 if spd:
-                    spd.write_param(addr, [group & 0x7F])
+                    spd.select_object(kind, idx); time.sleep(gap)
+                    spd.write_param(pad_link_addr(kind, idx, kit), [group & 0x7F])
                     time.sleep(gap)
     finally:
         if spd: spd.close()
