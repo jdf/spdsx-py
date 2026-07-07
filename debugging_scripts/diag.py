@@ -20,10 +20,12 @@ from spdsx import SPDSX, dt1, checksum, MODEL_ID, DEVICE_ID, pad_link_addr
 
 # The status poll the app emits constantly (opcode 0x16), captured live:
 #   f0 41 6a 03 16 00..00 f7   (note: prefix 41 6a 03, NOT the 41 10 DT1 path)
-STATUS_POLL = bytes([0xF0,0x41,0x6A,0x03,0x16] + [0x00]*11 + [0xF7])
+STATUS_POLL = bytes([0xF0, 0x41, 0x6A, 0x03, 0x16] + [0x00] * 11 + [0xF7])
+
 
 def dump(label, b):
     print(f"{label} ({len(b)}B): {b.hex(' ') if b else '<nothing>'}")
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -38,7 +40,8 @@ def main():
     # --- Probe A: does the device answer its own status poll? ---
     print("\n[A] sending status poll, waiting for reply...")
     spd.ser.reset_input_buffer()
-    spd.ser.write(STATUS_POLL); spd.ser.flush()
+    spd.ser.write(STATUS_POLL)
+    spd.ser.flush()
     time.sleep(0.1)
     dump("    reply", spd.read_reply(0.5))
 
@@ -47,22 +50,27 @@ def main():
     msg = dt1(pad_link_addr("trig", 7, args.kit), [args.group])
     dump("    sending", msg)
     spd.ser.reset_input_buffer()
-    spd.ser.write(msg); spd.ser.flush()
+    spd.ser.write(msg)
+    spd.ser.flush()
     time.sleep(0.1)
     dump("    reply", spd.read_reply(0.5))
 
     # --- Probe A again, to see if state moved ---
     print("\n[A'] re-polling status after the write...")
     spd.ser.reset_input_buffer()
-    spd.ser.write(STATUS_POLL); spd.ser.flush()
+    spd.ser.write(STATUS_POLL)
+    spd.ser.flush()
     time.sleep(0.1)
     dump("    reply", spd.read_reply(0.5))
 
     spd.close()
     print("\nInterpretation:")
     print("  * A replies, C changes device -> success.")
-    print("  * A replies, but nothing on device -> transport OK; DT1 target/mode wrong.")
+    print(
+        "  * A replies, but nothing on device -> transport OK; DT1 target/mode wrong."
+    )
     print("  * A gives <nothing> -> transport problem (port/mode/flow control).")
+
 
 if __name__ == "__main__":
     main()
