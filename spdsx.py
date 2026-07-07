@@ -15,11 +15,7 @@ assign, ...) by changing ONE thing in the app and capturing its DT1 write.
 Each new address just gets a helper method like select_kit() below.
 """
 
-import os
-import termios
-import fcntl
-import select
-import struct
+import os, termios, fcntl, select, struct
 
 # ---- transport framing (reverse-engineered) ----------------------------
 # Every message on the wire is:
@@ -27,17 +23,14 @@ import struct
 # hdr[0:4]=magic, hdr[4:12]=ignored by device (app-side junk), hdr[12:16]=const.
 # Confirmed: device replies to an all-zeros [4:12] header. No handshake/token.
 FRAME_MAGIC = bytes.fromhex("0d60e009")
-FRAME_TAIL = bytes.fromhex("01000000")
-# macOS non-standard baud ioctl (from app capture)
-IOSSIOSPEED = 0x80085402
-BAUD = 230400
+FRAME_TAIL  = bytes.fromhex("01000000")
+IOSSIOSPEED = 0x80085402          # macOS non-standard baud ioctl (from app capture)
+BAUD        = 230400
 DEFAULT_PORT = "/dev/tty.usbmodem113101"   # the app uses the tty.* node
-
 
 def wrap(payload: bytes) -> bytes:
     hdr = FRAME_MAGIC + b"\x00"*8 + FRAME_TAIL
     return hdr + struct.pack("<I", len(payload)) + payload
-
 
 def unwrap(buf: bytes):
     """Pull the payload out of a framed reply (best-effort)."""
@@ -46,24 +39,20 @@ def unwrap(buf: bytes):
     ln = struct.unpack("<I", buf[16:20])[0]
     return buf[20:20+ln]
 
-
 DEVICE_ID = 0x10
-MODEL_ID = [0x00, 0x00, 0x00, 0x00, 0x16]
-DT1 = 0x12
-RQ1 = 0x11
-
+MODEL_ID  = [0x00, 0x00, 0x00, 0x00, 0x16]
+DT1       = 0x12
+RQ1       = 0x11
 
 def checksum(body):
     """Roland checksum over address+data bytes. Verified against captures."""
     return (128 - (sum(body) % 128)) & 0x7F
-
 
 def dt1(address, data):
     """Build a DT1 write message. address+data are lists of 7-bit ints."""
     body = list(address) + list(data)
     return bytes([0xF0, 0x41, DEVICE_ID] + MODEL_ID + [DT1]
                  + body + [checksum(body), 0xF7])
-
 
 def encode_kit(kit):
     """Kit number (1-200) -> two data bytes.
@@ -74,10 +63,8 @@ def encode_kit(kit):
     v = kit - 1
     return [(v >> 4) & 0x7F, v & 0x0F]
 
-
 # Address of the "current kit" select parameter, from captures.
 KIT_SELECT_ADDR = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-
 
 class SPDSX:
     """Raw framed transport to the SPD-SX PRO over its tty.* serial node.
@@ -89,9 +76,7 @@ class SPDSX:
         flags = fcntl.fcntl(self.fd, fcntl.F_GETFL)
         fcntl.fcntl(self.fd, fcntl.F_SETFL, flags & ~os.O_NONBLOCK)
         a = termios.tcgetattr(self.fd)
-        a[0] = 0
-        a[1] = 0
-        a[3] = 0                    # raw iflag/oflag/lflag
+        a[0] = 0; a[1] = 0; a[3] = 0                    # raw iflag/oflag/lflag
         a[2] |= (termios.CLOCAL | termios.CREAD)
         if hasattr(termios, "CRTSCTS"):
             a[2] &= ~termios.CRTSCTS
@@ -120,7 +105,7 @@ class SPDSX:
     def ping(self) -> bytes:
         """Send the status heartbeat and return the device's reply payload.
         Handy as a liveness check before bulk writes."""
-        self.send(bytes([0xF0, 0x41, 0x6A, 0x03, 0x16] + [0x00]*11 + [0xF7]))
+        self.send(bytes([0xF0,0x41,0x6A,0x03,0x16] + [0x00]*11 + [0xF7]))
         return self.read_reply()
 
     def select_kit(self, kit):
@@ -143,19 +128,16 @@ class SPDSX:
 # ---- object focus / selection (address 28 00 00 00) --------------------
 OBJECT_SELECT_ADDR = [0x28, 0x00, 0x00, 0x00]
 
-
 def select_value(kind, index):
     """Data byte for the focus write (address 28 00 00 00). CONFIRMED:
       pad N  -> N-1   (pad7 -> 0x06 captured)
       trig N -> 8+N   (trig2->0x0a, trig3->0x0b, trig7->0x0f captured)
     Continuous block: pads 1-9 = 0x00-0x08, triggers 1-8 = 0x09-0x10."""
     if kind == "pad":
-        if not 1 <= index <= 9:
-            raise ValueError("pad 1-9")
+        if not 1 <= index <= 9: raise ValueError("pad 1-9")
         return index - 1
     elif kind == "trig":
-        if not 1 <= index <= 8:
-            raise ValueError("trigger 1-8")
+        if not 1 <= index <= 8: raise ValueError("trigger 1-8")
         return 8 + index
     raise ValueError("kind must be 'pad' or 'trig'")
 
@@ -169,21 +151,17 @@ def select_value(kind, index):
 # Verified against captures on kits 5, 10, 20, and 200 (incl. the 7-bit carry).
 # NOTE: what looked like a "scratch" 07 0e prefix earlier was simply kit 200.
 def pad_link_prefix(kit):
-    if not 1 <= kit <= 200:
-        raise ValueError("kit 1-200")
+    if not 1 <= kit <= 200: raise ValueError("kit 1-200")
     flat = 512 + 2 * (kit - 1)
     return [(flat >> 7) & 0x7F, flat & 0x7F]
-
 
 def pad_link_addr(kind, index, kit):
     pre = pad_link_prefix(kit)
     if kind == "pad":
-        if not 1 <= index <= 9:
-            raise ValueError("pad 1-9")
+        if not 1 <= index <= 9: raise ValueError("pad 1-9")
         return pre + [0x1F + index, 0x0D]
     elif kind == "trig":
-        if not 1 <= index <= 8:
-            raise ValueError("trigger 1-8")
+        if not 1 <= index <= 8: raise ValueError("trigger 1-8")
         return pre + [0x28 + index, 0x0C]
     raise ValueError("kind must be 'pad' or 'trig'")
 
@@ -208,16 +186,13 @@ def bulk_link_all_kits(port, group=11, first=1, last=200,
             for kind, idx in pairs:
                 addr = pad_link_addr(kind, idx, kit)
                 msg = dt1(addr, [group & 0x7F])
-                lines.append(
-                    f"kit {kit:3d} {kind}{idx} grp{group}: {msg.hex(' ')}")
+                lines.append(f"kit {kit:3d} {kind}{idx} grp{group}: {msg.hex(' ')}")
                 if spd:
                     spd.write_param(addr, [group & 0x7F])
                     time.sleep(gap)
     finally:
-        if spd:
-            spd.close()
+        if spd: spd.close()
     return lines
-
 
 if __name__ == "__main__":
     # smoke test: build the exact kit-3 select message we captured and
@@ -248,15 +223,12 @@ if __name__ == "__main__":
     for kit, kind, idx, grp, hexstr in padlink:
         cap = bytes.fromhex(hexstr.replace(" ", ""))
         built = dt1(pad_link_addr(kind, idx, kit), [grp])
-        ok = built == cap
-        allok &= ok
-        print(
-            f"kit {kit:3d} {kind}{idx} grp{grp:2d}: {'MATCH' if ok else 'MISMATCH'}   {built.hex(' ')}")
+        ok = built == cap; allok &= ok
+        print(f"kit {kit:3d} {kind}{idx} grp{grp:2d}: {'MATCH' if ok else 'MISMATCH'}   {built.hex(' ')}")
 
     print("\n--- your task: trig7 & pad7 -> group 11, sample kits ---")
     for kit in (1, 50, 200):
         for kind, idx in (("trig", 7), ("pad", 7)):
-            print(f"  kit {kit:3d} {kind}{idx}:", dt1(
-                pad_link_addr(kind, idx, kit), [11]).hex(" "))
+            print(f"  kit {kit:3d} {kind}{idx}:", dt1(pad_link_addr(kind, idx, kit), [11]).hex(" "))
 
     print("\nALL MATCH" if allok else "\nSOME MISMATCH")
