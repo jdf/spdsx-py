@@ -19,17 +19,30 @@ import os, termios, fcntl, select, struct
 
 # ---- transport framing (reverse-engineered) ----------------------------
 # Every message on the wire is:
-#   0d 60 e0 09  00 00 00 00  00 00 00 00  01 00 00 00  <len LE32>  <payload>
-# hdr[0:4]=magic, hdr[4:12]=ignored by device (app-side junk), hdr[12:16]=const.
-# Confirmed: device replies to an all-zeros [4:12] header. No handshake/token.
-FRAME_MAGIC = bytes.fromhex("0d60e009")
+#   0d 60 e0 <ch>  <4B junk>  <4B junk>  01 00 00 00  <len LE32>  <payload>
+# hdr[3] is a CHANNEL selector that depends on the message family:
+#   0x07 = 41 10 DT1 parameter writes
+#   0x09 = 41 6a device control / status / heartbeat
+# hdr[4:12] are app-side junk (flags + a heap pointer) the device ignores;
+# we send zeros. hdr[12:16] is constant 01 00 00 00.
+FRAME_HEAD  = bytes.fromhex("0d60e0")     # first 3 bytes, constant
 FRAME_TAIL  = bytes.fromhex("01000000")
+CH_DT1      = 0x07
+CH_CONTROL  = 0x09
 IOSSIOSPEED = 0x80085402          # macOS non-standard baud ioctl (from app capture)
 BAUD        = 230400
 DEFAULT_PORT = "/dev/tty.usbmodem113101"   # the app uses the tty.* node
 
+def channel_for(payload: bytes) -> int:
+    if len(payload) >= 3 and payload[1] == 0x41:
+        if payload[2] == 0x10:            # DT1 parameter family
+            return CH_DT1
+        if payload[2] == 0x6A:            # control/status family
+            return CH_CONTROL
+    return CH_DT1
+
 def wrap(payload: bytes) -> bytes:
-    hdr = FRAME_MAGIC + b"\x00"*8 + FRAME_TAIL
+    hdr = FRAME_HEAD + bytes([channel_for(payload)]) + b"\x00"*8 + FRAME_TAIL
     return hdr + struct.pack("<I", len(payload)) + payload
 
 def unwrap(buf: bytes):
