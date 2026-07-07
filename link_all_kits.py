@@ -3,26 +3,24 @@
 link_all_kits.py — put Trigger 7 and Pad 7 into pad-link group 11 for every
 kit (1-200) on a Roland SPD-SX PRO, over its USB serial port.
 
+The pad-link address encodes the kit number, so each write targets its kit
+directly — no kit-select or on-device navigation needed.
+
 Requires: pip install pyserial ; and spdsx.py in the same folder.
 
-USAGE (do these IN ORDER):
-
+USAGE (in order):
   1. Dry run — prints every message, sends nothing:
        python3 link_all_kits.py --dry-run
-
-  2. Single-kit live test — do ONE kit, then check the device by hand
-     (navigate to that kit's pad-link screen and confirm trig7 + pad7 = group 11,
-      and that it persisted after switching kits away and back):
+  2. Single-kit live test — write ONE kit, then check it on the device
+     (open that kit's pad-link screen; confirm trig7 + pad7 = group 11):
        python3 link_all_kits.py --port /dev/cu.usbmodem113101 --only 5
-
-  3. Full run, once the single-kit test looks right:
+  3. Full run once the single-kit test looks right:
        python3 link_all_kits.py --port /dev/cu.usbmodem113101
 
 Notes:
   * Close the SPD-SX PRO App first — two programs must not share the port.
   * Use the /dev/cu.usbmodem* node (callout), not /dev/tty.usbmodem*.
-  * BACK UP your unit to a USB stick before the full run. This writes to all
-    200 kits; a backup is your undo.
+  * BACK UP the unit to a USB stick before the full run — it writes all 200 kits.
 """
 
 import argparse, sys
@@ -39,7 +37,6 @@ def main():
                     help="print messages, send nothing")
     args = ap.parse_args()
 
-    first = last = args.only if args.only else None
     if args.only:
         first, last = args.only, args.only
     else:

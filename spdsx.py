@@ -18,22 +18,19 @@ Each new address just gets a helper method like select_kit() below.
 import serial  # pyserial;  pip install pyserial
 
 DEVICE_ID = 0x10
-MODEL_ID = [0x00, 0x00, 0x00, 0x00, 0x16]
-DT1 = 0x12
-RQ1 = 0x11
-
+MODEL_ID  = [0x00, 0x00, 0x00, 0x00, 0x16]
+DT1       = 0x12
+RQ1       = 0x11
 
 def checksum(body):
     """Roland checksum over address+data bytes. Verified against captures."""
     return (128 - (sum(body) % 128)) & 0x7F
-
 
 def dt1(address, data):
     """Build a DT1 write message. address+data are lists of 7-bit ints."""
     body = list(address) + list(data)
     return bytes([0xF0, 0x41, DEVICE_ID] + MODEL_ID + [DT1]
                  + body + [checksum(body), 0xF7])
-
 
 def encode_kit(kit):
     """Kit number (1-200) -> two data bytes.
@@ -44,10 +41,8 @@ def encode_kit(kit):
     v = kit - 1
     return [(v >> 4) & 0x7F, v & 0x0F]
 
-
 # Address of the "current kit" select parameter, from captures.
 KIT_SELECT_ADDR = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-
 
 class SPDSX:
     def __init__(self, port="/dev/cu.usbmodem113101", baud=115200, settle=0.3):
@@ -59,13 +54,12 @@ class SPDSX:
         self.ser.port = port
         self.ser.baudrate = baud          # CDC ignores baud, but set a sane value
         self.ser.bytesize = serial.EIGHTBITS
-        self.ser.parity = serial.PARITY_NONE
+        self.ser.parity   = serial.PARITY_NONE
         self.ser.stopbits = serial.STOPBITS_ONE
-        # no software flow control (F7/etc safe)
-        self.ser.xonxoff = False
-        self.ser.rtscts = False         # no hardware flow control
-        self.ser.dsrdtr = False
-        self.ser.timeout = 0.2
+        self.ser.xonxoff  = False         # no software flow control (F7/etc safe)
+        self.ser.rtscts   = False         # no hardware flow control
+        self.ser.dsrdtr   = False
+        self.ser.timeout  = 0.2
         self.ser.write_timeout = 1.0
         self.ser.open()
         try:
@@ -75,8 +69,7 @@ class SPDSX:
             pass
         self.ser.reset_input_buffer()
         self.ser.reset_output_buffer()
-        # let the line settle before first write
-        time.sleep(settle)
+        time.sleep(settle)                # let the line settle before first write
 
     def write_param(self, address, data):
         self.ser.write(dt1(address, data))
@@ -99,62 +92,82 @@ class SPDSX:
     def select_kit(self, kit):
         self.write_param(KIT_SELECT_ADDR, encode_kit(kit))
 
-    def set_pad_link(self, kind, index, group):
-        """Assign a pad or trigger to a pad-link group in the CURRENT kit.
-        kind: 'pad' (index 1-9) or 'trig' (index 1-8). group: link-group number."""
-        self.write_param(pad_link_addr(kind, index), [group & 0x7F])
+    def select_object(self, kind, index):
+        """Focus a pad/trigger for editing (UI cursor sync). Not required for
+        kit-encoded pad-link writes, but available for parity with the app."""
+        self.write_param(OBJECT_SELECT_ADDR, [select_value(kind, index)])
+
+    def set_pad_link(self, kit, kind, index, group):
+        """Assign a pad/trigger to a pad-link group in a SPECIFIC kit.
+        The address encodes the kit, so no kit-select or focus is needed."""
+        self.write_param(pad_link_addr(kind, index, kit), [group & 0x7F])
 
     def close(self):
         self.ser.close()
 
 
-# ---- pad-link addressing (decoded from captures) -----------------------
-# addr = 07 0e <object> <param> ; data = group number (literal)
-#   object: pad N = 0x1F+N (verified pad7=0x26); trig N = 0x28+N (verified trig6/7)
-#   param : 0x0C for triggers, 0x0D for pads (the pad-link-group field)
-PAD_LINK_PREFIX = [0x07, 0x0E]
+# ---- object focus / selection (address 28 00 00 00) --------------------
+OBJECT_SELECT_ADDR = [0x28, 0x00, 0x00, 0x00]
 
-
-def pad_link_addr(kind, index):
+def select_value(kind, index):
+    """Data byte for the focus write (address 28 00 00 00). CONFIRMED:
+      pad N  -> N-1   (pad7 -> 0x06 captured)
+      trig N -> 8+N   (trig2->0x0a, trig3->0x0b, trig7->0x0f captured)
+    Continuous block: pads 1-9 = 0x00-0x08, triggers 1-8 = 0x09-0x10."""
     if kind == "pad":
-        if not 1 <= index <= 9:
-            raise ValueError("pad index 1-9")
-        return PAD_LINK_PREFIX + [0x1F + index, 0x0D]
+        if not 1 <= index <= 9: raise ValueError("pad 1-9")
+        return index - 1
     elif kind == "trig":
-        if not 1 <= index <= 8:
-            raise ValueError("trigger index 1-8")
-        return PAD_LINK_PREFIX + [0x28 + index, 0x0C]
+        if not 1 <= index <= 8: raise ValueError("trigger 1-8")
+        return 8 + index
+    raise ValueError("kind must be 'pad' or 'trig'")
+
+
+# ---- pad-link addressing (kit-encoded) ---------------------------------
+# addr = <prefix_hi> <prefix_lo> <object> <param> ; data = group number
+#   prefix flat value = 512 + 2*(kit-1), split into two 7-bit bytes:
+#       hi = flat >> 7 ; lo = flat & 0x7F
+#   object: pad N = 0x1F+N ; trig N = 0x28+N
+#   param : 0x0C triggers, 0x0D pads
+# Verified against captures on kits 5, 10, 20, and 200 (incl. the 7-bit carry).
+# NOTE: what looked like a "scratch" 07 0e prefix earlier was simply kit 200.
+def pad_link_prefix(kit):
+    if not 1 <= kit <= 200: raise ValueError("kit 1-200")
+    flat = 512 + 2 * (kit - 1)
+    return [(flat >> 7) & 0x7F, flat & 0x7F]
+
+def pad_link_addr(kind, index, kit):
+    pre = pad_link_prefix(kit)
+    if kind == "pad":
+        if not 1 <= index <= 9: raise ValueError("pad 1-9")
+        return pre + [0x1F + index, 0x0D]
+    elif kind == "trig":
+        if not 1 <= index <= 8: raise ValueError("trigger 1-8")
+        return pre + [0x28 + index, 0x0C]
     raise ValueError("kind must be 'pad' or 'trig'")
 
 
 def bulk_link_all_kits(port, group=11, first=1, last=200,
                        pairs=(("trig", 7), ("pad", 7)), dry_run=True,
-                       settle=0.15, gap=0.05):
+                       gap=0.03):
     """Put the given (kind,index) objects into `group` for every kit first..last.
-    dry_run=True prints the messages instead of sending — ALWAYS run that first."""
+    The pad-link address encodes the kit, so this just sends one write per
+    (kit, object) — no kit-select, no focus. dry_run=True prints only."""
     import time
     lines = []
     spd = None if dry_run else SPDSX(port)
     try:
         for kit in range(first, last + 1):
-            sel = dt1(KIT_SELECT_ADDR, encode_kit(kit))
-            lines.append(f"kit {kit:3d} select : {sel.hex(' ')}")
-            if spd:
-                spd.select_kit(kit)
-                time.sleep(settle)
             for kind, idx in pairs:
-                msg = dt1(pad_link_addr(kind, idx), [group & 0x7F])
-                lines.append(f"        {kind}{idx} grp{group}: {msg.hex(' ')}")
+                addr = pad_link_addr(kind, idx, kit)
+                msg = dt1(addr, [group & 0x7F])
+                lines.append(f"kit {kit:3d} {kind}{idx} grp{group}: {msg.hex(' ')}")
                 if spd:
-                    spd.write_param(pad_link_addr(kind, idx), [group & 0x7F])
+                    spd.write_param(addr, [group & 0x7F])
                     time.sleep(gap)
-        if spd:
-            spd.select_kit(first)
     finally:
-        if spd:
-            spd.close()
+        if spd: spd.close()
     return lines
-
 
 if __name__ == "__main__":
     # smoke test: build the exact kit-3 select message we captured and
@@ -174,24 +187,23 @@ if __name__ == "__main__":
         ok = built == captured
         allok &= ok
         print(f"kit {kit:3d}: {'MATCH' if ok else 'MISMATCH'}   {built.hex(' ')}")
-    print("\n--- pad-link captures ---")
-    padlink = {
-        "trig7 grp1":  ("trig", 7, 1,  "f0 41 10 00 00 00 00 16 12 07 0e 2f 0c 01 2f f7"),
-        "trig7 grp2":  ("trig", 7, 2,  "f0 41 10 00 00 00 00 16 12 07 0e 2f 0c 02 2e f7"),
-        "trig6 grp1":  ("trig", 6, 1,  "f0 41 10 00 00 00 00 16 12 07 0e 2e 0c 01 30 f7"),
-        "trig6 grp2":  ("trig", 6, 2,  "f0 41 10 00 00 00 00 16 12 07 0e 2e 0c 02 2f f7"),
-        "pad7 grp1":   ("pad",  7, 1,  "f0 41 10 00 00 00 00 16 12 07 0e 26 0d 01 37 f7"),
-        "pad7 grp11":  ("pad",  7, 11, "f0 41 10 00 00 00 00 16 12 07 0e 26 0d 0b 2d f7"),
-    }
-    for name, (kind, idx, grp, hexstr) in padlink.items():
+    print("\n--- pad-link captures (kit-encoded address) ---")
+    padlink = [
+        (5,   "trig", 7, 3,  "f0 41 10 00 00 00 00 16 12 04 08 2f 0c 03 36 f7"),
+        (10,  "trig", 7, 5,  "f0 41 10 00 00 00 00 16 12 04 12 2f 0c 05 2a f7"),
+        (20,  "trig", 7, 5,  "f0 41 10 00 00 00 00 16 12 04 26 2f 0c 05 16 f7"),
+        (200, "trig", 7, 1,  "f0 41 10 00 00 00 00 16 12 07 0e 2f 0c 01 2f f7"),
+        (200, "pad",  7, 11, "f0 41 10 00 00 00 00 16 12 07 0e 26 0d 0b 2d f7"),
+    ]
+    for kit, kind, idx, grp, hexstr in padlink:
         cap = bytes.fromhex(hexstr.replace(" ", ""))
-        built = dt1(pad_link_addr(kind, idx), [grp])
-        ok = built == cap
-        allok &= ok
-        print(f"{name:12s}: {'MATCH' if ok else 'MISMATCH'}   {built.hex(' ')}")
+        built = dt1(pad_link_addr(kind, idx, kit), [grp])
+        ok = built == cap; allok &= ok
+        print(f"kit {kit:3d} {kind}{idx} grp{grp:2d}: {'MATCH' if ok else 'MISMATCH'}   {built.hex(' ')}")
 
-    print("\n--- target messages for your task (group 11) ---")
-    print("trig7 ->11:", dt1(pad_link_addr("trig", 7), [11]).hex(" "))
-    print("pad7  ->11:", dt1(pad_link_addr("pad",  7), [11]).hex(" "))
+    print("\n--- your task: trig7 & pad7 -> group 11, sample kits ---")
+    for kit in (1, 50, 200):
+        for kind, idx in (("trig", 7), ("pad", 7)):
+            print(f"  kit {kit:3d} {kind}{idx}:", dt1(pad_link_addr(kind, idx, kit), [11]).hex(" "))
 
     print("\nALL MATCH" if allok else "\nSOME MISMATCH")
