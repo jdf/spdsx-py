@@ -23,7 +23,8 @@ Notes:
   * BACK UP the unit to a USB stick before the full run — it writes all 200 kits.
 """
 
-import argparse, sys
+import argparse
+import sys
 from spdsx import bulk_link_all_kits
 
 

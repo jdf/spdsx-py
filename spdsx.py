@@ -15,7 +15,11 @@ assign, ...) by changing ONE thing in the app and capturing its DT1 write.
 Each new address just gets a helper method like select_kit() below.
 """
 
-import os, termios, fcntl, select, struct
+import fcntl
+import os
+import select
+import struct
+import termios
 
 # ---- transport framing (reverse-engineered) ----------------------------
 # Every message on the wire is:
