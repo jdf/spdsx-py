@@ -35,6 +35,8 @@ def main():
     ap.add_argument("--last", type=int, default=200)
     ap.add_argument("--dry-run", action="store_true",
                     help="print messages, send nothing")
+    ap.add_argument("--verbose", action="store_true",
+                    help="print the device's reply after each command")
     args = ap.parse_args()
 
     if args.only:
@@ -51,7 +53,8 @@ def main():
 
     lines = bulk_link_all_kits(
         args.port, group=args.group, first=first, last=last,
-        pairs=(("trig", 7), ("pad", 7)), dry_run=args.dry_run)
+        pairs=(("trig", 7), ("pad", 7)), dry_run=args.dry_run,
+        verbose=args.verbose)
 
     for ln in lines:
         print(ln)

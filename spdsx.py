@@ -87,26 +87,53 @@ class SPDSX:
             print("warning: could not set baud:", e)
         termios.tcflush(self.fd, termios.TCIOFLUSH)
 
+    def _read_exact(self, n, deadline):
+        import time
+        buf = b""
+        while len(buf) < n:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            r, _, _ = select.select([self.fd], [], [], remaining)
+            if not r:
+                break
+            chunk = os.read(self.fd, n - len(buf))
+            if not chunk:
+                break
+            buf += chunk
+        return buf
+
+    def read_frame(self, timeout=0.4) -> bytes:
+        """Read exactly one framed reply and return its unwrapped payload."""
+        import time
+        deadline = time.time() + timeout
+        hdr = self._read_exact(20, deadline)
+        if len(hdr) < 20:
+            return b""
+        ln = struct.unpack("<I", hdr[16:20])[0]
+        if ln <= 0 or ln > 4096:
+            return b""
+        return self._read_exact(ln, deadline)
+
+    def command(self, payload: bytes, timeout=0.4) -> bytes:
+        """Write a framed payload and wait for the device's framed reply.
+        The device is request/response: draining the reply before the next
+        command is REQUIRED, or subsequent commands get dropped."""
+        os.write(self.fd, wrap(payload))
+        return self.read_frame(timeout)
+
     def send(self, payload: bytes):
-        """Frame and write a raw payload (e.g. a full SysEx message)."""
+        """Fire-and-forget (no reply drain). Prefer command() for real writes."""
         os.write(self.fd, wrap(payload))
 
-    def write_param(self, address, data):
-        self.send(dt1(address, data))
+    def write_param(self, address, data, timeout=0.4):
+        return self.command(dt1(address, data), timeout)
 
     def read_reply(self, timeout=0.4) -> bytes:
-        """Read one framed reply, return its unwrapped payload (or b'')."""
-        r, _, _ = select.select([self.fd], [], [], timeout)
-        if not r:
-            return b""
-        raw = os.read(self.fd, 512)
-        return unwrap(raw) or b""
+        return self.read_frame(timeout)
 
     def ping(self) -> bytes:
-        """Send the status heartbeat and return the device's reply payload.
-        Handy as a liveness check before bulk writes."""
-        self.send(bytes([0xF0,0x41,0x6A,0x03,0x16] + [0x00]*11 + [0xF7]))
-        return self.read_reply()
+        return self.command(bytes([0xF0,0x41,0x6A,0x03,0x16] + [0x00]*11 + [0xF7]))
 
     def select_kit(self, kit):
         self.write_param(KIT_SELECT_ADDR, encode_kit(kit))
@@ -172,36 +199,33 @@ def pad_link_addr(kind, index, kit):
 
 def bulk_link_all_kits(port, group=11, first=1, last=200,
                        pairs=(("trig", 7), ("pad", 7)), dry_run=True,
-                       gap=0.03, settle=0.12):
+                       verbose=False):
     """Put the given (kind,index) objects into `group` for every kit first..last.
-    Mirrors the app's real sequence per kit:
-        select_kit(kit)                       (navigate)
-        for each object: focus (28 00 00 00) then pad-link write
-    dry_run=True prints only."""
-    import time
+    Mirrors the app: per kit, select_kit then focus+write each object. Every
+    command waits for the device's reply (request/response), which paces the
+    stream correctly — no blind sleeps needed."""
     lines = []
     spd = None if dry_run else SPDSX(port)
+    def step(desc, payload_builder, *args):
+        msg = payload_builder(*args)
+        lines.append(f"{desc}: {msg.hex(' ')}")
+        if spd:
+            reply = spd.command(msg)
+            if verbose:
+                lines.append(f"    <- {reply.hex(' ') if reply else '(no reply)'}")
+            if not reply:
+                lines.append(f"    WARNING: no reply to {desc.strip()}")
     try:
         if spd:
-            reply = spd.ping()
-            if not reply:
-                raise RuntimeError("device did not respond to ping — check the "
-                                   "app is closed and the port is correct")
-            lines.append(f"ping ok: {reply.hex(' ')}")
+            r = spd.ping()
+            lines.append(f"ping ok: {r.hex(' ')}" if r else "ping: NO REPLY")
+            if not r:
+                raise RuntimeError("device did not respond to ping")
         for kit in range(first, last + 1):
-            sel = dt1(KIT_SELECT_ADDR, encode_kit(kit))
-            lines.append(f"kit {kit:3d} select   : {sel.hex(' ')}")
-            if spd:
-                spd.select_kit(kit); time.sleep(settle)
+            step(f"kit {kit:3d} select   ", dt1, KIT_SELECT_ADDR, encode_kit(kit))
             for kind, idx in pairs:
-                foc = dt1(OBJECT_SELECT_ADDR, [select_value(kind, idx)])
-                wr  = dt1(pad_link_addr(kind, idx, kit), [group & 0x7F])
-                lines.append(f"        focus {kind}{idx} : {foc.hex(' ')}")
-                lines.append(f"        write {kind}{idx} : {wr.hex(' ')}")
-                if spd:
-                    spd.select_object(kind, idx); time.sleep(gap)
-                    spd.write_param(pad_link_addr(kind, idx, kit), [group & 0x7F])
-                    time.sleep(gap)
+                step(f"        focus {kind}{idx} ", dt1, OBJECT_SELECT_ADDR, [select_value(kind, idx)])
+                step(f"        write {kind}{idx} ", dt1, pad_link_addr(kind, idx, kit), [group & 0x7F])
     finally:
         if spd: spd.close()
     return lines
