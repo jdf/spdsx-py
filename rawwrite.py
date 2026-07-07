@@ -1,43 +1,71 @@
 #!/usr/bin/env python3
 """
-rawwrite.py — absolute-minimum write test. No pyserial, no config, just open
-the device node and write one known-good message, then try to read a reply.
-This removes every abstraction to test whether bytes reach the device at all.
+rawwrite.py — minimal, low-level probe. No pyserial. Opens the device node
+raw via termios, optionally toggles modem lines, sends the status poll the
+device is KNOWN to answer, and reports whether anything comes back.
 
+    # list all candidate serial nodes:
+    python3 rawwrite.py --list
+
+    # probe a specific node:
     python3 rawwrite.py /dev/cu.usbmodem113101
+
+If one node gives <nothing>, TRY THE OTHERS the --list shows. The SPD-SX PRO
+exposes more than one USB interface; the app may use a different node than the
+first one.
 """
-import os, sys, time, termios
+import os, sys, time, termios, glob, fcntl
 
-port = sys.argv[1] if len(sys.argv) > 1 else "/dev/cu.usbmodem113101"
+def list_ports():
+    nodes = sorted(set(glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/tty.usbmodem*")))
+    if not nodes:
+        print("no usbmodem nodes found — is the device on and connected?")
+    for n in nodes:
+        print("  ", n)
+    return nodes
 
-# kit 5, trigger 7 -> group 11  (byte-for-byte the message that should work)
-msg = bytes.fromhex("f0411000000000161204082f0c0b2ef7")
-
-fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-try:
-    # put the tty in fully raw mode via termios (cfmakeraw equivalent)
-    attrs = termios.tcgetattr(fd)
-    iflag, oflag, cflag, lflag, ispeed, ospeed, cc = attrs
-    iflag = 0
-    oflag = 0
-    lflag = 0
-    cflag |= (termios.CLOCAL | termios.CREAD)
-    cflag &= ~termios.CRTSCTS if hasattr(termios, "CRTSCTS") else cflag
-    termios.tcsetattr(fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc])
-
-    os.write(fd, msg)
-    print("wrote", len(msg), "bytes:", msg.hex(" "))
-
-    # also send the status poll and see if ANYTHING comes back
+def probe(port):
+    print(f"\n=== probing {port} ===")
     poll = bytes([0xF0,0x41,0x6A,0x03,0x16] + [0x00]*11 + [0xF7])
-    os.write(fd, poll)
-    print("wrote poll:", poll.hex(" "))
-
-    time.sleep(0.3)
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        reply = os.read(fd, 256)
-        print("READ BACK:", reply.hex(" ") if reply else "<empty>")
-    except BlockingIOError:
-        print("READ BACK: <nothing available>")
-finally:
-    os.close(fd)
+        # clear O_NONBLOCK for the reads after open
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        fcntl.fcntl(fd, fcntl.F_SETFL, flags & ~os.O_NONBLOCK)
+
+        a = termios.tcgetattr(fd)
+        # cfmakeraw-equivalent
+        a[0] = 0                      # iflag
+        a[1] = 0                      # oflag
+        a[3] = 0                      # lflag
+        a[2] |= (termios.CLOCAL | termios.CREAD)   # ignore modem ctrl, enable rx
+        if hasattr(termios, "CRTSCTS"):
+            a[2] &= ~termios.CRTSCTS  # no hw flow control
+        termios.tcsetattr(fd, termios.TCSANOW, a)
+        termios.tcflush(fd, termios.TCIOFLUSH)
+
+        os.write(fd, poll)
+        # blocking read with timeout via select
+        import select
+        r, _, _ = select.select([fd], [], [], 0.6)
+        if r:
+            data = os.read(fd, 512)
+            print("  REPLY:", data.hex(" ") if data else "<empty>")
+        else:
+            print("  REPLY: <nothing within 0.6s>")
+    finally:
+        os.close(fd)
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] == "--list":
+        print("candidate serial nodes:")
+        nodes = list_ports()
+        if len(sys.argv) >= 2 and sys.argv[1] == "--list":
+            sys.exit(0)
+        # if no arg, probe all cu.* nodes
+        for n in nodes:
+            if n.startswith("/dev/cu."):
+                try: probe(n)
+                except Exception as e: print(f"  {n}: error {e}")
+    else:
+        probe(sys.argv[1])

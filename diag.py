@@ -29,6 +29,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="/dev/cu.usbmodem113101")
     ap.add_argument("--group", type=int, default=2)
+    ap.add_argument("--kit", type=int, default=5)
     args = ap.parse_args()
 
     spd = SPDSX(args.port)
@@ -42,8 +43,8 @@ def main():
     dump("    reply", spd.read_reply(0.5))
 
     # --- Probe C: send a DT1 write, watch for any reply / ack ---
-    print(f"\n[C] sending trig7 -> group {args.group} DT1 write...")
-    msg = dt1(pad_link_addr("trig", 7), [args.group])
+    print(f"\n[C] sending trig7 -> group {args.group} DT1 write (kit {args.kit})...")
+    msg = dt1(pad_link_addr("trig", 7, args.kit), [args.group])
     dump("    sending", msg)
     spd.ser.reset_input_buffer()
     spd.ser.write(msg); spd.ser.flush()
